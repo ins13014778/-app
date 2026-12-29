@@ -555,6 +555,31 @@ class CozeService {
     console.info('[CozeService] 🔄 会话已重置');
   }
 
+  private async readImageBytes(path: string): Promise<Uint8Array> {
+    const parts: Uint8Array[] = [];
+    let total: number = 0;
+    const file: fs.File = await fs.open(path, fs.OpenMode.READ_ONLY);
+    try {
+      for (;;) {
+        const buffer: ArrayBuffer = new ArrayBuffer(65536);
+        const count: number = await fs.read(file.fd, buffer);
+        if (count <= 0) break;
+        parts.push(new Uint8Array(buffer, 0, count));
+        total += count;
+      }
+    } finally {
+      await fs.close(file);
+    }
+
+    const bytes: Uint8Array = new Uint8Array(total);
+    let offset: number = 0;
+    for (const part of parts) {
+      bytes.set(part, offset);
+      offset += part.length;
+    }
+    return bytes;
+  }
+
   async uploadImageFromUri(uri: string, filename?: string): Promise<UploadImageResult> {
     const token = CozeConfig.ACCESS_TOKEN;
     const baseURL = CozeConfig.BASE_URL;
@@ -587,42 +612,14 @@ class CozeService {
     let path = uri;
     hilog.info(DOMAIN, TAG, '[upload] start uri=%{public}s', uri);
 
-    let fileBytes: Uint8Array | undefined = undefined;
+    let fileBytes: Uint8Array;
     try {
-      const f = fs.openSync(path, fs.OpenMode.READ_ONLY);
-      const chunkSize = 65536;
-      const parts: Uint8Array[] = [];
-      let total = 0;
-      for (;;) {
-        const buf = new ArrayBuffer(chunkSize);
-        const n = fs.readSync(f.fd, buf);
-        if (!n || n <= 0) break;
-        parts.push(new Uint8Array(buf.slice(0, n)));
-        total += n;
-      }
-      fs.closeSync(f.fd);
-      fileBytes = new Uint8Array(total);
-      let offset = 0;
-      for (let i = 0; i < parts.length; i++) { const p = parts[i]; fileBytes.set(p, offset); offset += p.length; }
+      fileBytes = await this.readImageBytes(path);
       hilog.info(DOMAIN, TAG, '[upload] read bytes=%{public}d', fileBytes.length);
     } catch (e1) {
       try {
         const p2 = path.startsWith('file://') ? path.substring('file://'.length) : path;
-        const f2 = fs.openSync(p2, fs.OpenMode.READ_ONLY);
-        const chunkSize2 = 65536;
-        const parts2: Uint8Array[] = [];
-        let total2 = 0;
-        for (;;) {
-          const buf2 = new ArrayBuffer(chunkSize2);
-          const n2 = fs.readSync(f2.fd, buf2);
-          if (!n2 || n2 <= 0) break;
-          parts2.push(new Uint8Array(buf2.slice(0, n2)));
-          total2 += n2;
-        }
-        fs.closeSync(f2.fd);
-        fileBytes = new Uint8Array(total2);
-        let off2 = 0;
-        for (let i = 0; i < parts2.length; i++) { const p = parts2[i]; fileBytes.set(p, off2); off2 += p.length; }
+        fileBytes = await this.readImageBytes(p2);
         hilog.info(DOMAIN, TAG, '[upload] read bytes fallback=%{public}d', fileBytes.length);
       } catch (e2) {
         hilog.error(DOMAIN, TAG, '[upload] read failed %{public}s', JSON.stringify(e2));
@@ -638,12 +635,12 @@ class CozeService {
       `Content-Type: ${mime}\r\n\r\n`);
     const part2 = enc.encode(`\r\n--${boundary}--\r\n`);
 
-    const totalLen = part1.length + fileBytes!.length + part2.length;
+    const totalLen = part1.length + fileBytes.length + part2.length;
     const bodyBuf = new ArrayBuffer(totalLen);
     const bodyU8 = new Uint8Array(bodyBuf);
     bodyU8.set(part1, 0);
-    bodyU8.set(fileBytes!, part1.length);
-    bodyU8.set(part2, part1.length + fileBytes!.length);
+    bodyU8.set(fileBytes, part1.length);
+    bodyU8.set(part2, part1.length + fileBytes.length);
     hilog.info(DOMAIN, TAG, '[upload] multipart size=%{public}d', totalLen);
 
     const request = http.createHttp();
